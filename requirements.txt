@@ -1,0 +1,13 @@
+# Tracker + replay demo (tested versions; numpy 1.26.4 needs opencv-python < 4.12)
+numpy==1.26.4
+lap==0.5.13
+opencv-python==4.11.0.86
+# Live YOLOX-X detector only: install torch + torchvision for your CUDA first (see README), then these
+loguru
+tqdm
+tabulate
+thop
+pycocotools
+Pillow
+matplotlib
+ninja
