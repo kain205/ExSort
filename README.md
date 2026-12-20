@@ -4,7 +4,7 @@
 
 Repo gồm tracker, cấu hình cuối, tạo cache detection/mask, replay trên val, tìm tham số bằng SMAC3 trên val, đánh giá test bằng TrackEval.
 
-Nguồn: code lấy nguyên từ repo của nhóm [minhdq245/exsort](https://github.com/minhdq245/exsort) tại commit `05fe53e` (tác giả và giấy phép: [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Thư mục [simple/](simple/) là bản một file để đọc, đã kiểm chứng cho kết quả giống hệt code gốc. Code PEG cũ nằm ở tag `peg-archive-2026-12-20`.
+Nguồn: code lấy nguyên từ repo của nhóm [minhdq245/exsort](https://github.com/minhdq245/exsort) tại commit `05fe53e` (tác giả và giấy phép: [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Thư mục [simple/](simple/) là bản một file để đọc, đã kiểm chứng cho kết quả giống hệt code gốc.
 
 ## Kết quả trên GlareMOT
 
