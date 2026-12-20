@@ -1,174 +1,193 @@
-# PEG — A Photometric Emission Gate for Tracking Through Sensor Saturation
+# Ex-Sort
 
-Reference implementation for the paper *"Burnt, Not Gone: A Photometric Emission Gate
-for Tracking Through Sensor Saturation."*
+**Ex-Sort** là bộ theo dõi nhiều người cho video có glare (vùng sáng bão hòa do đèn). Ex-Sort dùng Kalman của OC-SORT và ghép IoU, không dùng ReID. Khi một người mất detection, Ex-Sort kiểm tra mask glare ở vùng đầu của box dự đoán: nếu có glare thì lần mất được coi là do glare, track không bị tính tuổi và có thể xuất box dự đoán trong tối đa 1 giây. Detection có score thấp vẫn giữ track, nhưng chỉ detection đáng tin (score ≥ 0,6) mới tạo và xác nhận track.
 
-**[💻 GitHub](https://github.com/minhdq245/PEG)** · **[🎬 Demo videos (Google Drive)](https://drive.google.com/drive/folders/1DEk0QK1hT9mvxjWl1a_bop5dj8di-ifs?usp=sharing)**
+Repo gồm tracker, cấu hình cuối, tạo cache detection/mask, replay trên val, tìm tham số bằng SMAC3 trên val, đánh giá test bằng TrackEval.
 
-When a worker's helmet lamp points into a fixed mine camera it saturates (blooms) the
-sensor and erases the body in place: the detector returns nothing and the track is
-dropped. A constant-velocity coast still predicts the near-static body, but a *blind*
-coast cannot tell a worker who is **burnt** (still there, washed out) from one who has
-**departed**, so it recovers burns only at a heavy false-positive cost. PEG decides this
-from the destroying signal itself — the fraction of the predicted body box that is
-photometrically saturated — and emits the coasting box only while that fraction is high.
+Nguồn: code lấy nguyên từ repo của nhóm [minhdq245/exsort](https://github.com/minhdq245/exsort) tại commit `05fe53e` (tác giả và giấy phép: [LICENSE](LICENSE), [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Thư mục [simple/](simple/) là bản một file để đọc, đã kiểm chứng cho kết quả giống hệt code gốc. Code PEG cũ nằm ở tag `peg-archive-2026-12-20`.
 
-## What PEG is (and is not)
+## Kết quả trên GlareMOT
 
-PEG has three parts:
+Detector YOLOX-X (epoch 15), [cấu hình cuối](configs/final.json), TrackEval. Chỉ số chất lượng tính theo %.
 
-1. **Glare-aware perception front-end.** A shared YOLO11m detector produces body boxes; a
-   small **learned visibility head** (`glaremot/perception/h_psi.py`) reads the detector's
-   frozen P3 features per box and predicts a *presence* probability and a photometric
-   *reliability* `m∈[0,1]`. The backbone uses these to gate track birth/confirmation/
-   re-entry so glare artefacts do not spawn identities.
-   **This front-end is learned**, so PEG as a whole is *not* a learning-free system.
-2. **OC-SORT motion backbone.** Kalman constant-velocity prediction with
-   observation-centric association. Appearance-free: no re-identification embedding.
-3. **The photometric emission gate (the contribution).** On a missed detection, after a
-   short brief-miss floor `δ`, the coasting box is emitted **iff** the saturated fraction
-   `φ_t = |Ω_t ∩ b_t| / |b_t| ≥ h`. This decision is a single **analytic** threshold — no
-   learning — and is the part the paper claims as analytic. The same evidence gate also
-   replaces the blind fixed-age coast (the *evidence-gated coast*,
-   `GBEACON_COAST_FLOOR`).
+| Tập | HOTA | DetA | AssA | IDF1 | MOTA | IDSW | FP | FN |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Val (71 sequence, 69.612 frame) | 57,98 | 60,99 | 55,84 | 77,13 | 80,29 | 58 | 9.888 | 27.072 |
+| Test (48 sequence, 118.632 frame, 114.097 box GT) | 63,07 | 62,76 | 64,08 | 81,79 | 80,09 | 33 | 4.304 | 18.382 |
 
-Note on attribution: under a *total* burn the body features are destroyed, so the learned
-head is uninformative; the recovery of fully burnt workers reported in the paper is
-therefore due to the analytic gate, not the head. See `glaremot/tracking/beacon_tracker.py`.
+Cấu hình được chọn trên val rồi đánh giá một lần trên test. [Cách chọn tham số](docs/TUNING.md)
 
-## Repository layout
+## Phương pháp
 
-```
-glaremot/
-  tracking/beacon_tracker.py   # PEG: the photometric emission gate + evidence-gated coast
-  tracking/tracker.py          # OC-SORT backbone, Perception (detector + h_psi head)
-  perception/h_psi.py          # learned visibility head: architecture + training loss
-  perception/analytic.py       # analytic m_glare target the head regresses to
-  perception/synth_glare.py    # physically-motivated synthetic burns (for the twins)
-  external/ocsort/             # OC-SORT association + Kalman (vendored)
-  eval/eval_mot.py             # full-scene MOT eval (Tables I, II, IV)
-  eval/eval_recovery.py        # burnt-target recovery eval (Table III)
-  config.py, data/, photometric.py
-scripts/                       # numbered entry points (weights are shipped, so
-                               # 01-04 are optional retraining; 05-07 are the ones you run):
-                               #   01_train_detector     (optional) fine-tune YOLO11m @1536
-                               #   02_preprocess_hpsi    (optional) cache frozen ROI features
-                               #   03_mine_hard_negatives(optional) mine lamp-blob hard negatives
-                               #   04_train_hpsi         (optional) train the visibility head
-                               #   05_run_tracker        run / render the tracker on a video or sequence
-                               #   06_eval_mot           full-scene MOT benchmark (Tables I, II, IV)
-                               #   07_eval_recovery      burnt-target recovery (Table III)
-configs/paths.yaml             # all paths; edit or override with $GLAREMOT_CONFIG
-weights/                       # shipped: detector/best.pt, hpsi/h_psi_head.pt
+1. Giữ detection có score ≥ 0,1, NMS 0,6.
+2. Kalman dự đoán mọi track. Ghép track confirmed bằng Hungarian trên IoU (ngưỡng 0,3): trước với box dự đoán, sau với box ghép cuối. Rồi ghép track tentative với detection còn dư.
+3. Track tentative mất detection bị xóa. Track confirmed mất detection: nếu mask glare chạm 25% phía trên box dự đoán thì lần mất được glare giải thích. Track bị xóa sau hơn 120 lần mất không có glare.
+4. Detection còn dư tạo track khi score ≥ 0,6 và không bị track nào chiếm. Track được xác nhận sau 3 detection đáng tin.
+5. Track mới vừa xác nhận nhận lại ID của track cũ nếu có đúng một track đang mất ở gần.
+6. Xuất box Kalman cho track confirmed có detection ghép. Track đang mất chỉ xuất box dự đoán khi frame hiện tại có glare ở vùng đầu, chưa quá 1 giây từ lần ghép cuối, box dự đoán còn khớp box ghép cuối (IoU ≥ 0,9) và trung bình score các detection đã ghép ≥ 0,6. Track không có detection đáng tin trong hơn 120 frame thì không xuất box nhưng vẫn giữ ID.
+
+Chi tiết từng bước, tham số và API Python: [docs/METHOD.md](docs/METHOD.md). Giải thích dài hơn, kèm ablation trên val và các đánh đổi: [docs/GIAI_THICH_EXSORT.md](docs/GIAI_THICH_EXSORT.md).
+
+```python
+from exsort.api import create_tracker
+from exsort.io import read
+
+tracker = create_tracker(read("configs/final.json"), fps=25)   # một tracker cho mỗi sequence
+tracks = tracker.step(dets, W, H, sat=mask)                     # gọi mỗi frame, kể cả frame trống
 ```
 
-The deployed tracker uses no learned-motion module; the IMLE/flow-matching research code
-of the broader project is intentionally **not** included here.
+## Bản rút gọn để đọc
 
-## Install
+[simple/exsort_simple.py](simple/exsort_simple.py) là toàn bộ tracker trong một file (mask glare, Kalman + ORU, ghép, Ex-Sort). Hướng dẫn đọc: [simple/HUONG_DAN_DOC.md](simple/HUONG_DAN_DOC.md). Sau khi cài đặt (mục 1), chạy từ thư mục gốc:
 
-```bash
-python -m venv .venv && source .venv/bin/activate    # Python 3.10
-pip install -r requirements.txt
+```powershell
+python simple/check_same.py   # so bản rút gọn với code gốc trên cùng dữ liệu
+python simple/demo_trace.py   # in trạng thái một track qua từng frame
 ```
 
-A CUDA GPU is recommended (the paper reports ~26 fps end-to-end on an RTX 5070 Ti).
-
-## Demo
-
-Qualitative tracking-through-burn clips: **[demo videos (Google Drive)](https://drive.google.com/drive/folders/1DEk0QK1hT9mvxjWl1a_bop5dj8di-ifs?usp=sharing)**.
-Each clip shows a worker burnt out by a helmet lamp, the box held through the burn by the
-photometric emission gate, and the identity recovered when the glare clears.
-
-## Run the tracker
-
-The detector and visibility-head weights are **shipped** (`weights/detector/best.pt`,
-`weights/hpsi/h_psi_head.pt`), so no training or dataset preparation is needed — point it
-at a video and run. `GMOT_TRACKER=beacon` selects PEG (the photometric emission gate);
-omit it for the bare glare-aware backbone.
-
-```bash
-# annotated .mp4 out: per-id colored boxes, amodal box held through the burn
-GMOT_TRACKER=beacon python scripts/05_run_tracker.py --video path/to/clip.mp4
-
-# a frame-folder sequence (<seq>/images/*.jpg) instead of a raw video
-GMOT_TRACKER=beacon python scripts/05_run_tracker.py --seq 204_sequence_81q_complete
-
-# also write the MOTChallenge result file alongside the video
-GMOT_TRACKER=beacon python scripts/05_run_tracker.py --video clip.mp4 \
-       --out out.mp4 --mot_out out.txt
+```text
+Test 1 OK: 200 sequences, 45371 frames, 29337 output boxes (463 predicted boxes under glare) are identical.
+Test 2 OK: runner.track_one and run_sequence wrote the same 1598 MOT lines.
 ```
 
-Useful flags: `--out` (output mp4 path), `--mot_out` (MOTChallenge txt), `--conf`
-(detector confidence, default 0.25), `--device {auto,cuda,cpu}`, `--max_frames N`
-(quick preview). The output is written under `results/tracking/` by default.
+## 1. Cài đặt
 
-Drawing / gate knobs (env): `GMOT_DRAW_BY_ID=0` reverts to reliability colouring;
-`GBEACON_CUSUM_H` is the gate threshold `h` (default 0.40); `GBEACON_COAST_FLOOR` is the
-brief-miss floor `δ` (default 3); `GMOT_BIRTH_SIZE_GUARD=0` disables the anti glare-bloom
-phantom-birth guard.
+Hướng dẫn dùng PowerShell và Python 3.10. Các lệnh `python -m exsort ...` cũng chạy trên Linux.
 
-## Data layout
-
-The mine footage is access-controlled and is **not** shipped, but is **available to
-researchers on request** (contact the authors). Point `configs/paths.yaml` at your own
-sequences in MOTChallenge format:
-
-```
-<data.tracking>/<seq>/images/*.jpg
-<data.tracking>/<seq>/mot/gt/gt.txt        # 9-column MOTChallenge
+```powershell
+git clone https://github.com/kain205/ExSort.git
+cd ExSort
+py -3.10 -m venv .venv
+.\.venv\Scripts\Activate.ps1
+python -m pip install --upgrade pip setuptools wheel
+python -m pip install -c requirements-tested.txt -e ".[tune]"
+python -m pip install -r requirements-eval.txt
+python -m unittest discover -s tests -v
 ```
 
-`data.glare` holds the synthetic-burn twins (same layout) used for Tables II–IV. The twin
-generator is included (`glaremot/perception/synth_glare.py`), so the synthetic burns can be
-regenerated from any clean sequence.
+TrackEval được ghim ở commit `12c8791b303e0a0b50f753af204249e622d0281a`, SMAC3 ở `2.4.1`. Replay, tune và đánh giá chỉ cần CPU. Tạo cache detection cần thêm PyTorch, torchvision và YOLOX.
 
-## Reproduce the paper
+## 2. Dữ liệu và split
 
-PEG is selected with `GMOT_TRACKER=beacon`; the deployed configuration is the default
-(gate `h=0.40`, brief-miss floor `δ=3`, grace window 5).
-
-```bash
-export GMOT_TRACKER=beacon
-
-# Table I  — real held-out test (20 sequences)
-python scripts/06_eval_mot.py --split test --tracker_name peg
-
-# Tables II & IV — full-scene MOT on the synthetic glare twins (FP/FN, operating point)
-python scripts/06_eval_mot.py --split test --data_root <data.glare> \
-       --results_subdir eval_synthfs --tracker_name peg_fs
-
-# Table III — recovery on burnt targets only
-python scripts/07_eval_recovery.py --split test --tracker_name peg_rcv
+```text
+GlareMOT/
+  train/<sequence>/images/frame_000000.jpg ...
+  train/<sequence>/mot/gt/gt.txt
+  test/<sequence>/images/frame_000000.jpg ...
+  test/<sequence>/mot/gt/gt.txt
 ```
 
-The train/val/test split is frozen and shipped (`glaremot/data/splits.json`), so the eval
-commands above run against it directly.
+`gt.txt` theo định dạng MOT 9 cột `frame,id,x,y,w,h,mark,class,visibility`, frame bắt đầu từ 1, box theo pixel gốc, `class=1` là người, `mark=0` bị bỏ khi chấm.
 
-Operating-point and ablation knobs (all optional, default off / deployed):
-`GBEACON_CUSUM_H` (the gate threshold `h`), `GBEACON_COAST_FLOOR` (`δ`, default 3),
-`GBEACON_MF_CONFIRM` / `GBEACON_CUSUM` / `GBEACON_NIS` (the matched-filter / sequential /
-innovation refinements shown not to help).
+Split nằm trong [configs/split_seed20261024.json](configs/split_seed20261024.json): 71 sequence train, 48 sequence test. **Val** là nửa sau của từng sequence train: với N ảnh, bỏ N//2 ảnh đầu, đánh lại frame từ 1 và dùng tracker mới. Detector chỉ được train trên nửa đầu các sequence train. Val và test giữ **mọi frame**, kể cả frame trống hoặc toàn glare.
 
-## Retrain the visibility head (optional; weights are shipped)
-
-```bash
-python scripts/02_preprocess_hpsi.py        # precompute frozen ROI features
-python scripts/03_mine_hard_negatives.py    # mine lamp-like hard negatives
-python scripts/04_train_hpsi.py --hardneg   # train the head (frozen backbone)
+```powershell
+$Data = "D:\datasets\GlareMOT"
+python -m exsort prepare --data "$Data" --split configs/split_seed20261024.json --role val --output runs/manifests/val.json
+python -m exsort prepare --data "$Data" --split configs/split_seed20261024.json --role test --output runs/manifests/test.json
 ```
 
-The head minimises `L = 2·focal_BCE(present) + 1·Huber(m, m_analytic) + 0.5·GaussianNLL(Σ)`
-(AdamW, lr 1e-3, cosine, 100 epochs); the detector backbone is never updated. See
-`glaremot/perception/h_psi.py` (`Stage1HeadLoss`) and the paper, Section IV-A.
+Manifest ghi tên và thứ tự ảnh, kích thước, SHA256 của GT và FPS (từ `meta/DONE.json`, trường `output_integer_fps`, hoặc `seqinfo.ini`, trường `frameRate`). Thêm `--hash-images` để băm mọi ảnh.
 
-## Citation
+## 3. Tạo cache detection và mask
 
-```bibtex
-@inproceedings{peg2026,
-  title  = {Burnt, Not Gone: A Photometric Emission Gate for Tracking Through Sensor Saturation},
-  author = {<authors>},
-  booktitle = {ICICSP},
-  year   = {2026}
-}
+Detector là YOLOX-X person-only của fork TrackTrack/ByteTrack (không phải Ultralytics). Repo không chứa weight hay dataset; đặt checkpoint vào `weights/`.
+
+```powershell
+git clone https://github.com/kamkyu94/TrackTrack.git third_party/TrackTrack
+git -C third_party/TrackTrack checkout ee7f1c5fcbdcac48ed8bfab38d52c0006bf304da
+python -m pip install torch torchvision --index-url https://download.pytorch.org/whl/cu128
+python -m pip install -r requirements-yolox.txt
+python -m exsort cache --manifest runs/manifests/val.json --yolox-root "third_party/TrackTrack/1. YOLOX" --exp examples/yolox_x_person.py --weights weights/yolox_x_glaremot_epoch15.pth --output cache/val --batch-size 4 --workers 4
+python -m exsort verify-cache --manifest runs/manifests/val.json --cache cache/val
 ```
+
+Làm tương tự cho test (`--manifest runs/manifests/test.json --output cache/test`). Chọn bản torch/CUDA hợp với máy theo [hướng dẫn PyTorch](https://pytorch.org/get-started/locally/).
+
+| Thành phần | Giá trị |
+|---|---|
+| Input detector | 800 × 1440 (cao × rộng), resize giữ tỉ lệ, pad màu 114 |
+| Chuẩn hóa | BGR→RGB; mean `.485,.456,.406`; std `.229,.224,.225` |
+| Precision | FP16, không fuse Conv/BN |
+| Score | objectness × xác suất lớp person |
+| Score floor / NMS / tối đa | 0,001 / 0,65 / 100 detection mỗi frame |
+| Lưu box | `x1,y1,x2,y2,score`, pixel gốc |
+| Mask glare | Resize về 512 × 512 (INTER_AREA), HSV, `V ≥ 235` và `S ≤ 89`, lưu `packbits` |
+
+Cache lưu theo block 512 frame, mỗi block có SHA256. Vì cache đã áp NMS 0,65 và score floor 0,001, tracker cần `NMS ≤ 0,65` và `DET ≥ 0,001`.
+
+## 4. Replay trên val
+
+```powershell
+python -m exsort validate --manifest runs/manifests/val.json --cache cache/val --config configs/final.json --output runs/val_final --workers 8
+```
+
+Lệnh replay từng sequence, ghi dự đoán MOT, chấm HOTA/CLEAR/Identity/Count rồi khóa cấu hình vào `runs/val_final/selection.json`.
+
+```text
+runs/val_final/
+  protocol.json
+  metrics.json                     # tổng và từng sequence
+  all_trackeval_metrics.json       # toàn bộ trường của TrackEval
+  selection.json                   # cấu hình + chữ ký split/source/detector
+  trackers/exsort/data/<seq>.txt   # dự đoán MOT
+  work/<seq>/checkpoint.pkl.gz     # trạng thái để chạy tiếp
+  complete.json
+```
+
+## 5. Tìm tham số trên val (tùy chọn)
+
+```powershell
+python -m exsort tune --manifest runs/manifests/val.json --cache cache/val --output runs/tune --workers 8
+```
+
+SMAC3 đề xuất tuần tự, mỗi trial replay toàn bộ val, chọn cấu hình có tổng HOTA + MOTA val cao nhất. Lệnh không đọc test. [Chi tiết](docs/TUNING.md)
+
+## 6. Đánh giá test
+
+```powershell
+python -m exsort evaluate --manifest runs/manifests/test.json --cache cache/test --selection runs/val_final/selection.json --output runs/test_final --workers 8
+```
+
+Lệnh kiểm tra selection chưa bị sửa, cùng split, cùng source code và cùng checkpoint detector với val. Đổi code hoặc cấu hình sau khi khóa thì phải chạy lại val vào thư mục mới.
+
+- `metrics.json`: HOTA, DetA, AssA, IDF1, MOTA, IDSW, FP, FN tổng và từng sequence. HOTA tổng dùng `combine_sequences` của TrackEval; CLEAR và Identity dùng IoU 0,5.
+- `trackers/exsort/data/*.txt`: `frame,id,x,y,w,h,1,-1,-1,-1`, frame từ 1, pixel gốc. Val ghi 2 chữ số thập phân, test 4.
+
+## 7. Tạm dừng và chạy tiếp
+
+```powershell
+New-Item runs/val_final/STOP -ItemType File   # dừng sau block đang chạy
+Remove-Item runs/val_final/STOP               # rồi chạy lại đúng lệnh cũ
+```
+
+STOP cũng dùng cho thư mục `cache` và `tune`. Ctrl+C cũng chạy tiếp được từ block hoặc trial đã lưu. Không mở hai tiến trình ghi cùng một thư mục output.
+
+## 8. GT thay đổi nhưng ảnh giữ nguyên
+
+```powershell
+python -m exsort prepare --data "$Data" --split configs/split_seed20261024.json --role test --output runs/manifests/test_gt_v2.json
+python -m exsort rescore --manifest runs/manifests/test_gt_v2.json --original-manifest runs/manifests/test.json --predictions runs/test_final/trackers/exsort/data --output runs/rescore_gt_v2 --workers 8
+```
+
+Chỉ chấm lại dự đoán đã có. Hai manifest phải có cùng ảnh và thứ tự frame.
+
+## Cấu trúc repo
+
+```text
+exsort/tracker.py        # Ex-Sort
+exsort/api.py            # kiểm tra cấu hình, tạo tracker
+exsort/vendor/ocsort/    # Kalman, ORU và hàm ghép của OC-SORT
+exsort/cache.py          # inference YOLOX-X, mask glare, cache
+exsort/dataset.py        # manifest, split, GT
+exsort/runner.py         # replay, checkpoint, khóa selection, đánh giá test, chấm lại
+exsort/scoring.py        # TrackEval
+exsort/tuning.py         # SMAC3 trên val
+configs/final.json       # cấu hình cuối
+configs/search.json      # miền tìm kiếm mặc định của tune
+configs/split_seed20261024.json
+docs/                    # phương pháp, chọn tham số, kiểm tra
+tests/                   # test CPU trên dữ liệu tổng hợp
+```
+
+Xây dựng từ [OC-SORT](https://github.com/noahcao/OC_SORT), [ByteTrack](https://github.com/ifzhang/ByteTrack), [TrackTrack](https://github.com/kamkyu94/TrackTrack), [FilterPy](https://github.com/rlabbe/filterpy), [SMAC3](https://github.com/automl/SMAC3) và [TrackEval](https://github.com/JonathonLuiten/TrackEval). Giấy phép các thành phần này: [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md). Kết quả kiểm tra bản phát hành: [docs/VERIFICATION.md](docs/VERIFICATION.md).

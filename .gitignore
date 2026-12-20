@@ -1,19 +1,29 @@
-__pycache__/
-*.pyc
-*.pyo
 .venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+data/
+weights/
 cache/
+runs/
+third_party/
+*.pth
+*.pt
+*.pth.tar
+*.onnx
+*.zip
+*.npz
+*.npy
+*.pkl
+*.gz
+.env
+.env.*
+# Local data kept on disk next to the repo (never committed)
 results/
-*.log
-# Keep the shipped model weights tracked; ignore everything else dropped in weights/
-weights/pretrained/
-weights/**/events.*
-# Datasets are access-controlled and never committed
 datasets/
 dataset/
-# Local copy of the upstream repo archive
-PEG-main.zip
-
-# API keys
-.env
 datasets_v2/
+*.log
