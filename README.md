@@ -7,6 +7,7 @@
 ```text
 exsort/tracker.py   phương pháp: tham số, mask glare, Kalman + ORU, ghép, 7 bước mỗi frame
 exsort/demo.py      demo: đọc ảnh, YOLOX-X hoặc replay, vẽ, tải ảnh
+train_detector.ipynb  train detector YOLOX-X trên Colab (dữ liệu, công thức, chọn epoch, kết quả AP)
 demo_data/          detection + mask tính sẵn của 48 sequence test (replay)
 tests/              python -m unittest discover -s tests -v
 ```
